@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 import agent_orchestrator
+import llm_provider
 from onboarding.intent import PRODUCT_TYPES, ProductIntent
 from onboarding.page_parts import identifier, misformed, part_of_entry
 from onboarding.router_engine import (AttributeSpec, AudienceRole, BusinessSpec, DomainStructureSchema, EntitySpec,
@@ -278,37 +279,48 @@ class ProductContract:
         for key in ("product", "look", "opening", "records", "actions", "rules"):
             if not data.get(key):
                 raise ContractError(f"The contract has no usable '{key}'.")
+        return cls.parse(data)
+
+    @classmethod
+    def parse(cls, data: Dict[str, Any]) -> "ProductContract":
+        """The contract of an answer that may not be whole yet (one asked in pieces, contract_pieces.py): a part not
+        written yet is empty. Raises ContractError when a part that is written is not in the agreed form."""
         try:
             return cls(
-                product=Product(**data["product"]), look=Look(**data["look"]), opening=str(data["opening"]),
+                product=Product(**data["product"]), look=Look(**data.get("look") or {}),
+                opening=str(data.get("opening") or ""),
                 records=[Record(name=str(r["name"]), origin=str(r.get("origin") or CREATED),
                                 fields=Field.of_record(r.get("fields") or []), shown=list(r.get("shown") or []),
                                 starting_records=str(r.get("starting_records") or ""))
-                         for r in data["records"]],
-                fixed=[entry.strip() for entry in str(data.get("fixed") or "").split(";") if entry.strip()], actions=[Action(**a) for a in data["actions"]],
+                         for r in data.get("records") or []],
+                fixed=[entry.strip() for entry in str(data.get("fixed") or "").split(";") if entry.strip()],
+                actions=[Action(**a) for a in data.get("actions") or []],
                 read_out=list(data.get("read_out") or []), refusals=[Refusal(**r) for r in data.get("refusals") or []],
-                rules=[Rule(**r) for r in data["rules"]], situations=[str(s) for s in data.get("situations") or []],
+                rules=[Rule(**r) for r in data.get("rules") or []], situations=[str(s) for s in data.get("situations") or []],
                 source=data)
         except (KeyError, TypeError) as exc:
             raise ContractError(f"The contract is not in the agreed form: {type(exc).__name__}: {exc}") from exc
 
-    def unnamed_slots(self) -> List[str]:
-        """Each value in braces in a part's name that the contract defines nowhere: not a field (of a record or of
-        one of its parts), the `shown as` wording of a field (`<field> wording`), an entry of `shown`, or a refusal's
-        `sentence`. Such a value is filled by each builder with a guess of its own, or left empty."""
-        def key(name: str) -> str:
-            return identifier(name, "value")
-
-        defined = {key("sentence")} if self.refusals else set()
+    def defined_slots(self) -> List[str]:
+        """Every value a part's name may hold in braces: a field (of a record or of one of its parts), the `shown as`
+        wording of a field (`<field> wording`), an entry of `shown`, and a refusal's `sentence`, in that order."""
+        slots = []
         for record in self.records:
             fields = list(record.fields)
             while fields:
-                f = fields.pop()
-                defined.add(key(f.name))
-                if f.values:
-                    defined.add(key(f"{f.name} wording"))
+                f = fields.pop(0)
+                slots += [f.name] + ([f"{f.name} wording"] if f.values else [])
                 fields.extend(f.part_fields)
-            defined.update(key(entry.split("=", 1)[0]) for entry in record.shown)
+            slots += [entry.split("=", 1)[0].strip() for entry in record.shown]
+        return list(dict.fromkeys(slots + (["sentence"] if self.refusals else [])))
+
+    def unnamed_slots(self) -> List[str]:
+        """Each value in braces in a part's name that the contract defines nowhere (`defined_slots`). Such a value is
+        filled by each builder with a guess of its own, or left empty."""
+        def key(name: str) -> str:
+            return identifier(name, "value")
+
+        defined = {key(slot) for slot in self.defined_slots()}
         return [f"{entry} holds {{{slot}}}" for entry in self.read_out
                 for slot in re.findall(r"\{([^{}]*)\}", entry) if key(slot) not in defined]
 
@@ -476,18 +488,29 @@ class ProductContract:
 
 @traced("contract.write")
 def write_product_contract(pitch: str) -> ProductContract:
-    """Writes the contract of a pitch with one LLM call. Raises ContractError on any failure; nothing is retried."""
-    prompt = agent_orchestrator.load_prompt("product_contract.md", {"pitch": pitch.strip()})
-    raw = agent_orchestrator.call_gemini(prompt, stage=STAGE, json_mode=True, json_schema=CONTRACT_SCHEMA,
-                                         timeout_s=CONTRACT_TIMEOUT_S)
-    if not raw or not raw.strip():
-        reason = agent_orchestrator.LAST_LLM_ERROR or "the LLM returned an empty response"
-        raise ContractError(f"The product contract was not written: {reason}")
-    try:
-        data = agent_orchestrator.extract_json_object(raw)
-    except Exception as exc:
-        raise ContractError(f"The product contract is not valid JSON: {exc}") from exc
+    """Writes the contract of a pitch with one LLM call, or in small pieces for a model that is asked so
+    (contract_pieces.py). Raises ContractError on any failure; nothing is retried."""
+    if llm_provider.connection(STAGE).small_asks:
+        from onboarding.contract_pieces import write_in_pieces
+        data = write_in_pieces(pitch)
+    else:
+        prompt = agent_orchestrator.load_prompt("product_contract.md", {"pitch": pitch.strip()})
+        raw = agent_orchestrator.call_gemini(prompt, stage=STAGE, json_mode=True, json_schema=CONTRACT_SCHEMA,
+                                             timeout_s=CONTRACT_TIMEOUT_S)
+        if not raw or not raw.strip():
+            reason = agent_orchestrator.LAST_LLM_ERROR or "the LLM returned an empty response"
+            raise ContractError(f"The product contract was not written: {reason}")
+        try:
+            data = agent_orchestrator.extract_json_object(raw)
+        except Exception as exc:
+            raise ContractError(f"The product contract is not valid JSON: {exc}") from exc
     contract = ProductContract.from_dict(data)
+    check(contract)
+    return contract
+
+
+def check(contract: ProductContract) -> None:
+    """Raises ContractError when a part's name cannot be filled or found, or a shown value has no known form."""
     unnamed = contract.unnamed_slots()
     if unnamed:
         raise ContractError("A part's name holds a value the contract defines nowhere (a field, a field's wording, an "
@@ -499,7 +522,6 @@ def write_product_contract(pitch: str) -> ProductContract:
     if misformed_entries:
         raise ContractError("A shown value is written in a form that is neither `; written as N digits` nor "
                             "`; written as N decimals`: " + "; ".join(misformed_entries))
-    return contract
 
 
 def contract_protocol(contract: ProductContract) -> Any:

@@ -27,6 +27,7 @@ class Provider:
     model_env: str = ""  # a setting that names the model the endpoint serves
     default_key: str = ""  # the key sent when none is set, for a server that asks for none
     min_timeout_s: float = 0.0  # the least a call waits: a model on this machine answers far slower than a hosted one
+    small_asks: bool = False  # a stage that can be asked in small pieces is (onboarding/contract_pieces.py)
 
 
 PROVIDERS: Dict[str, Provider] = {
@@ -74,7 +75,7 @@ PROVIDERS: Dict[str, Provider] = {
     # (service_layer/llm_keys.py names the providers a user may pick).
     "local": Provider("http://127.0.0.1:8080/v1", "qwen3.6-35b-a3b", "LOCAL_LLM_API_KEY",
                       base_url_env="LOCAL_LLM_BASE_URL", model_env="LOCAL_LLM_MODEL", default_key="local",
-                      min_timeout_s=600.0),
+                      min_timeout_s=600.0, small_asks=True),
 }
 
 
@@ -88,6 +89,7 @@ class Connection:
     api: str = "openai"
     thinking: bool = True  # False: the call asks the model to answer without its hidden thinking
     min_timeout_s: float = 0.0
+    small_asks: bool = False
 
 
 def _users_own() -> Optional[llm_credentials.Credential]:
@@ -139,7 +141,8 @@ def connection(stage: str = "general") -> Connection:
                    if operators else "")
         base_url = (provider.base_url_env and os.environ.get(provider.base_url_env)) or provider.base_url
         return Connection(base_url, api_key, model, f"set {provider.key_env}" if operators else bring_your_own,
-                          provider.accepts_temperature, provider.api, thinking, provider.min_timeout_s)
+                          provider.accepts_temperature, provider.api, thinking, provider.min_timeout_s,
+                          provider.small_asks)
     default = PROVIDERS["gemini"]
     api_key = (llm_credentials.setting("LLM_API_KEY") or llm_credentials.setting("OPENAI_API_KEY")
                or llm_credentials.setting("GEMINI_API_KEY")) if operators else ""
