@@ -11,7 +11,7 @@ by code, so the builders that start from it side by side cannot disagree.
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import agent_orchestrator
 import llm_provider
@@ -47,10 +47,10 @@ ONE_RECORD, THE_KIND = "one_record", "the_kind"
 LEFT_OUT = "(left out"
 
 _TEXT = {"type": "string"}
-_TEXTS = {"type": "array", "items": _TEXT}
+TEXTS = {"type": "array", "items": _TEXT}
 
 
-def _object(**properties: Any) -> Dict[str, Any]:
+def object_schema(**properties: Any) -> Dict[str, Any]:
     return {"type": "object", "properties": properties, "required": list(properties)}
 
 
@@ -72,24 +72,24 @@ def _one_of(*values: str) -> Dict[str, Any]:
 # count no shape was refused at; a new shape is still tried against the provider before it is relied on.
 SCHEMA_WEIGHT_LIMIT = 65
 
-_FIELD = _object(name=_TEXT, part_of=_TEXT, type=_one_of(*FIELD_TYPES, PARTS), starts_as=_TEXT, holds=_TEXT,
-                 values=_TEXTS, part_name=_TEXT)
-CONTRACT_SCHEMA: Dict[str, Any] = _object(
-    product=_object(name=_TEXT, product_type=_TEXT, audience=_TEXT, loop=_TEXT, has=_TEXTS),
-    look=_object(summary=_TEXT, tokens=_TEXT, palette=_TEXT, parts=_TEXTS, narrow=_TEXT, grid=_TEXT),
+_FIELD = object_schema(name=_TEXT, part_of=_TEXT, type=_one_of(*FIELD_TYPES, PARTS), starts_as=_TEXT, holds=_TEXT,
+                 values=TEXTS, part_name=_TEXT)
+CONTRACT_SCHEMA: Dict[str, Any] = object_schema(
+    product=object_schema(name=_TEXT, product_type=_TEXT, audience=_TEXT, loop=_TEXT, has=TEXTS),
+    look=object_schema(summary=_TEXT, tokens=_TEXT, palette=_TEXT, parts=TEXTS, narrow=_TEXT, grid=_TEXT),
     opening=_TEXT,
-    records=_list(_object(name=_TEXT, origin=_one_of(CREATED, OPENED, FROM_START), fields=_list(_FIELD), shown=_TEXTS,
+    records=_list(object_schema(name=_TEXT, origin=_one_of(CREATED, OPENED, FROM_START), fields=_list(_FIELD), shown=TEXTS,
                           starting_records=_TEXT), at_least_one=True),
     fixed=_TEXT,
-    actions=_list(_object(name=_TEXT, record=_TEXT, sent_to=_one_of(ONE_RECORD, THE_KIND),
+    actions=_list(object_schema(name=_TEXT, record=_TEXT, sent_to=_one_of(ONE_RECORD, THE_KIND),
                           performed_by=_one_of(AUDIENCE, AUTOMATIC, OTHER), params=_TEXT, trigger=_TEXT, does=_TEXT,
                           works_with=_TEXT), at_least_one=True),
-    read_out=_TEXTS,
-    situations=_TEXTS,
-    refusals=_list(_object(name=_TEXT, action=_TEXT, raised_when=_TEXT, sentence=_TEXT, appears=_TEXT)),
+    read_out=TEXTS,
+    situations=TEXTS,
+    refusals=_list(object_schema(name=_TEXT, action=_TEXT, raised_when=_TEXT, sentence=_TEXT, appears=_TEXT)),
     # A rule's kind is not written: a rule with an action is one the records obey, one without is of the page alone.
     # The schema is at its limit, so `feature` stands where `kind` stood.
-    rules=_list(_object(feature=_TEXT, title=_TEXT, action=_TEXT, given=_TEXT, when=_TEXT,
+    rules=_list(object_schema(feature=_TEXT, title=_TEXT, action=_TEXT, given=_TEXT, when=_TEXT,
                         then=_TEXT, sees=_TEXT, plain=_TEXT), at_least_one=True),
 )
 KEPT = "(kept)"
@@ -379,7 +379,7 @@ class ProductContract:
     def situation_of(self, given: str) -> str:
         """The situation a Given names, as `name`: what it holds; empty when it names none. The longest name found
         is the one meant, so a situation named after another (`order_sent`, `order_sent_twice`) is not mistaken."""
-        named = {name.strip(): holds.strip() for name, _, holds in (entry.partition("=") for entry in self.situations)}
+        named = dict(split_situation(entry) for entry in self.situations)
         found = [name for name in named if name and re.search(rf"(?<![\w]){re.escape(name)}(?![\w])", given)]
         return f"`{max(found, key=len)}`: {named[max(found, key=len)]}" if found else ""
 
@@ -486,6 +486,26 @@ class ProductContract:
         return "\n".join(lines)
 
 
+def ask_json(prompt: str, schema: Dict[str, Any], what: str) -> Dict[str, Any]:
+    """One contract call held to a schema, its answer as an object. Raises ContractError, naming `what`, when the
+    provider answers nothing (with its reason) or the answer is not JSON; nothing is retried."""
+    raw = agent_orchestrator.call_gemini(prompt, stage=STAGE, json_mode=True, json_schema=schema,
+                                         timeout_s=CONTRACT_TIMEOUT_S)
+    if not raw or not raw.strip():
+        reason = agent_orchestrator.LAST_LLM_ERROR or "the LLM returned an empty response"
+        raise ContractError(f"{what} was not written: {reason}")
+    try:
+        return agent_orchestrator.extract_json_object(raw)
+    except Exception as exc:
+        raise ContractError(f"{what} is not valid JSON: {exc}") from exc
+
+
+def split_situation(entry: str) -> Tuple[str, str]:
+    """A situation as written, `name = what it holds`, cut into its name and what it holds (empty without `=`)."""
+    name, _, holds = str(entry).partition("=")
+    return name.strip(), holds.strip()
+
+
 @traced("contract.write")
 def write_product_contract(pitch: str) -> ProductContract:
     """Writes the contract of a pitch with one LLM call, or in small pieces for a model that is asked so
@@ -495,15 +515,7 @@ def write_product_contract(pitch: str) -> ProductContract:
         data = write_in_pieces(pitch)
     else:
         prompt = agent_orchestrator.load_prompt("product_contract.md", {"pitch": pitch.strip()})
-        raw = agent_orchestrator.call_gemini(prompt, stage=STAGE, json_mode=True, json_schema=CONTRACT_SCHEMA,
-                                             timeout_s=CONTRACT_TIMEOUT_S)
-        if not raw or not raw.strip():
-            reason = agent_orchestrator.LAST_LLM_ERROR or "the LLM returned an empty response"
-            raise ContractError(f"The product contract was not written: {reason}")
-        try:
-            data = agent_orchestrator.extract_json_object(raw)
-        except Exception as exc:
-            raise ContractError(f"The product contract is not valid JSON: {exc}") from exc
+        data = ask_json(prompt, CONTRACT_SCHEMA, "The product contract")
     contract = ProductContract.from_dict(data)
     check(contract)
     return contract

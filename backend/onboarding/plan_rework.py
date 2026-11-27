@@ -66,8 +66,8 @@ def _block(contract: pc.ProductContract, named: Dict[str, List[str]]) -> str:
 
 
 def _name(situation: str) -> str:
-    name, equals, holds = str(situation).partition("=")
-    return name.strip() if equals and holds.strip() else ""
+    name, holds = pc.split_situation(situation)
+    return name if holds else ""
 
 
 def applied(contract: pc.ProductContract, answer: Dict[str, Any], named: Set[str]) -> pc.ProductContract:

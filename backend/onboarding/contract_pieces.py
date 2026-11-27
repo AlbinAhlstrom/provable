@@ -60,8 +60,8 @@ def prompt_sections(pitch: str) -> Tuple[str, Dict[str, str]]:
 def _schema(piece: Piece) -> Dict[str, Any]:
     properties = pc.CONTRACT_SCHEMA["properties"]
     if piece == RULES_PIECE:
-        return pc._object(situations=pc._TEXTS, rules=properties["rules"])
-    return pc._object(**{key: properties[key] for key in piece})
+        return pc.object_schema(situations=pc.TEXTS, rules=properties["rules"])
+    return pc.object_schema(**{key: properties[key] for key in piece})
 
 
 @traced("contract.piece")
@@ -71,15 +71,7 @@ def _ask(piece: Piece, shared: str, sections: Dict[str, str], decided: Dict[str,
         "shared": shared, "keys": ", ".join(f"`{key}`" for key in piece), "focus": focus,
         "sections": "\n\n".join(sections[key] for key in piece),
         "decided": json.dumps(decided, indent=1, ensure_ascii=False) if decided else "(nothing yet)"})
-    raw = agent_orchestrator.call_gemini(prompt, stage=pc.STAGE, json_mode=True, json_schema=_schema(piece),
-                                         timeout_s=pc.CONTRACT_TIMEOUT_S)
-    if not raw or not raw.strip():
-        reason = agent_orchestrator.LAST_LLM_ERROR or "the LLM returned an empty response"
-        raise pc.ContractError(f"The piece {', '.join(piece)} of the product contract was not written: {reason}")
-    try:
-        answer = agent_orchestrator.extract_json_object(raw)
-    except Exception as exc:
-        raise pc.ContractError(f"The piece {', '.join(piece)} of the product contract is not valid JSON: {exc}") from exc
+    answer = pc.ask_json(prompt, _schema(piece), f"The piece {', '.join(piece)} of the product contract")
     missing = [key for key in piece if key not in answer]
     if missing:
         raise pc.ContractError(f"The piece {', '.join(piece)} of the product contract has no {', '.join(missing)}.")
@@ -90,15 +82,11 @@ def _slots(data: Dict[str, Any]) -> str:
     return ", ".join(f"{{{slot}}}" for slot in pc.ProductContract.parse(data).defined_slots())
 
 
-def _situation_name(entry: str) -> str:
-    return str(entry).partition("=")[0].strip()
-
-
 def _add_situations(situations: List[str], added: Sequence[str], feature: str) -> None:
     """The situations a feature's rules brought, after the decided ones; one that redefines a name fails."""
-    known = {_situation_name(entry): entry for entry in situations}
+    known = {pc.split_situation(entry)[0]: entry for entry in situations}
     for entry in added:
-        name = _situation_name(entry)
+        name = pc.split_situation(entry)[0]
         if name in known and known[name].strip() != str(entry).strip():
             raise pc.ContractError(f"The rules of `{feature}` give the situation `{name}` other values than it has "
                                    f"already: {entry}")
