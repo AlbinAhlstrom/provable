@@ -24,7 +24,7 @@ The Swagger iframe in PM Studio targets `http://localhost:8001/docs`, never :800
 
 ## The running stack
 
-In cloud sessions the agent owns the app: a SessionStart hook starts it, and `bash .claude/hooks/ensure_app_running.sh [--restart|--stop]` is the only way to start, restart or stop it. Never launch the `run.py` launcher by hand (the guard blocks it). On a developer machine the developer runs it in their own terminal. uvicorn and Vite hot-reload code edits; restart only for new dependencies, startup code or env vars.
+The agent owns the app on every machine: in cloud sessions a SessionStart hook starts it, and `bash .claude/hooks/ensure_app_running.sh [--restart|--stop]` (Linux, and Git Bash on Windows) is the only way to start, restart or stop it. Never launch the `run.py` launcher by hand (the guard blocks it): a stack started from a tool call's shell dies or is orphaned with it. uvicorn and Vite hot-reload code edits; restart only for new dependencies, startup code or env vars.
 
 Allure is optional: `docker compose -f docker-compose.allure.yaml up -d` (needs Docker).
 
