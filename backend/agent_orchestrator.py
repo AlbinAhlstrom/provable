@@ -215,7 +215,8 @@ def call_gemini(prompt: str, stage: str = "general", json_mode: bool = False, re
         record_llm_meta(model=model_name, error=_llm_error.value)
         return ""
 
-    timeout = timeout_s if timeout_s is not None else EFFORT_TIMEOUT_S.get(effort, DEFAULT_TIMEOUT_S)
+    timeout = max(timeout_s if timeout_s is not None else EFFORT_TIMEOUT_S.get(effort, DEFAULT_TIMEOUT_S),
+                  connection.min_timeout_s)
     t0 = time.time()
     try:
         print(f"[LLM] Dispatching request for stage '{stage}' (model: {model_name})...", flush=True)

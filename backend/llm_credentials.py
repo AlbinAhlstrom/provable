@@ -19,7 +19,8 @@ from dataclasses import dataclass
 from typing import Dict, Iterator, List, Optional
 
 KEY_SECRET_SETTING = "PROVABLE_KEY_SECRET"  # encrypts the users' keys at rest (adapters/llm_key_store.py)
-SECRET_SETTINGS = ("LLM_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "CLAUDE_API_KEY", KEY_SECRET_SETTING)
+SECRET_SETTINGS = ("LLM_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "CLAUDE_API_KEY", "LOCAL_LLM_API_KEY",
+                   KEY_SECRET_SETTING)
 
 
 class EngineBusy(Exception):

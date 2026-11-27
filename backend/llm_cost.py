@@ -33,6 +33,8 @@ PRICES: Dict[str, ModelPrice] = {
     "mimo-v2.6-flash": ModelPrice(input=0.14, output=0.28, cached_input=0.0028),
     "mimo-v2.6-pro": ModelPrice(input=0.43, output=0.87, cached_input=0.0043),
     "deepseek-v4.1-flash": ModelPrice(input=0.30, output=1.20, cached_input=0.006),
+    # Served on this machine (llm_provider.py "local"): no token price, only the electricity.
+    "qwen3.6-35b-a3b": ModelPrice(input=0.0, output=0.0, cached_input=0.0),
 }
 
 

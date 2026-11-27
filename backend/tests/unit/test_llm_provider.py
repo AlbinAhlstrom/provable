@@ -176,3 +176,47 @@ def test_anthropic_sonnet_runs_every_stage_on_the_middle_model(monkeypatch):
         conn = llm_provider.connection(stage)
         assert conn.model == "claude-sonnet-5-5"
         assert conn.api == "anthropic"
+
+
+class _FakeOpenAI:
+    """Records the request of an OpenAI-compatible call and answers it."""
+    seen: dict = {}
+
+    def __init__(self, **kwargs):
+        _FakeOpenAI.seen = {"client": kwargs}
+        self.chat = type("Chat", (), {"completions": type("Completions", (), {"create": self._create})()})()
+
+    def _create(self, **kwargs):
+        _FakeOpenAI.seen["request"] = kwargs
+        message = type("Message", (), {"content": "{}"})()
+        return type("Response", (), {"choices": [type("Choice", (), {"message": message, "finish_reason": "stop"})()],
+                                     "usage": None})()
+
+
+def test_the_local_provider_calls_a_model_on_this_machine_without_a_key(monkeypatch):
+    """Verify a model served on this machine is reached with no key and given time to think.
+
+    id: TST-PROV-008
+    Given: LLM_PROVIDER=local, no key set, and a local server that answers slowly
+    When: The connection is resolved and a call is made with the default and with a short timeout
+    Then: The call goes to the local endpoint with a placeholder key and waits at least the provider's floor;
+          LOCAL_LLM_BASE_URL and LOCAL_LLM_MODEL move the endpoint and the model; its tokens cost nothing
+    """
+    import llm_cost
+    for name in ("LOCAL_LLM_API_KEY", "LOCAL_LLM_BASE_URL", "LOCAL_LLM_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LLM_PROVIDER", "local")
+    provider, connection = llm_provider.PROVIDERS["local"], llm_provider.connection()
+    assert (connection.base_url, connection.model) == (provider.base_url, provider.model)
+    assert connection.api_key and connection.api == "openai"
+
+    monkeypatch.setattr(agent_orchestrator, "OpenAI", _FakeOpenAI)
+    assert _REAL_CALL_GEMINI.__wrapped__("hi", stage="general", timeout_s=30) == "{}"
+    assert _FakeOpenAI.seen["client"]["base_url"] == provider.base_url
+    assert _FakeOpenAI.seen["request"]["timeout"] >= provider.min_timeout_s > 60
+
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://127.0.0.1:1234/v1")
+    monkeypatch.setenv("LOCAL_LLM_MODEL", "other-local-model")
+    connection = llm_provider.connection()
+    assert (connection.base_url, connection.model) == ("http://127.0.0.1:1234/v1", "other-local-model")
+    assert llm_cost.call_cost_usd({"model": provider.model, "prompt_tokens": 1000, "completion_tokens": 1000}) == 0

@@ -23,6 +23,10 @@ class Provider:
     api: str = "openai"  # which API a call speaks: "openai" (chat completions) or "anthropic" (llm_anthropic.py)
     stage_models: Dict[str, str] = field(default_factory=dict)  # a stage that runs on another model than `model`
     unthinking_stages: Tuple[str, ...] = ()  # stages whose model answers without its hidden thinking
+    base_url_env: str = ""  # a setting that moves the endpoint (a server on this machine may listen elsewhere)
+    model_env: str = ""  # a setting that names the model the endpoint serves
+    default_key: str = ""  # the key sent when none is set, for a server that asks for none
+    min_timeout_s: float = 0.0  # the least a call waits: a model on this machine answers far slower than a hosted one
 
 
 PROVIDERS: Dict[str, Provider] = {
@@ -64,6 +68,13 @@ PROVIDERS: Dict[str, Provider] = {
     # The middle model on every stage: the same build at the middle model's quality and price.
     "anthropic-sonnet": Provider("https://api.anthropic.com/v1/", "claude-sonnet-5-5", "CLAUDE_API_KEY",
                                  accepts_temperature=False, api="anthropic"),
+    # A model served on this machine by an OpenAI-compatible server (llama.cpp, LM Studio, Ollama). It asks no key and
+    # costs no tokens. Measured on Qwen3.6-35B-A3B under llama.cpp: about 24 tokens/s, thinking on every answer,
+    # reasoning_effort accepted but not obeyed; so a call waits up to ten minutes. Never offered to a hosted user
+    # (service_layer/llm_keys.py names the providers a user may pick).
+    "local": Provider("http://127.0.0.1:8080/v1", "qwen3.6-35b-a3b", "LOCAL_LLM_API_KEY",
+                      base_url_env="LOCAL_LLM_BASE_URL", model_env="LOCAL_LLM_MODEL", default_key="local",
+                      min_timeout_s=600.0),
 }
 
 
@@ -76,6 +87,7 @@ class Connection:
     accepts_temperature: bool = True
     api: str = "openai"
     thinking: bool = True  # False: the call asks the model to answer without its hidden thinking
+    min_timeout_s: float = 0.0
 
 
 def _users_own() -> Optional[llm_credentials.Credential]:
@@ -119,12 +131,15 @@ def connection(stage: str = "general") -> Connection:
         if name not in PROVIDERS:
             raise ValueError(f"LLM_PROVIDER={name!r} is not a known provider (known: {', '.join(sorted(PROVIDERS))}).")
         provider = PROVIDERS[name]
-        model = stage_model or provider.stage_models.get(stage) or provider.model
+        model = (stage_model or provider.stage_models.get(stage)
+                 or (provider.model_env and os.environ.get(provider.model_env)) or provider.model)
         # A stage moved to another model by a setting was not measured there, so that model is left as it is.
         thinking = bool(stage_model) or stage not in provider.unthinking_stages
-        api_key = own.api_key if own else llm_credentials.setting(provider.key_env) if operators else ""
-        return Connection(provider.base_url, api_key, model, f"set {provider.key_env}" if operators else bring_your_own,
-                          provider.accepts_temperature, provider.api, thinking)
+        api_key = (own.api_key if own else (llm_credentials.setting(provider.key_env) or provider.default_key)
+                   if operators else "")
+        base_url = (provider.base_url_env and os.environ.get(provider.base_url_env)) or provider.base_url
+        return Connection(base_url, api_key, model, f"set {provider.key_env}" if operators else bring_your_own,
+                          provider.accepts_temperature, provider.api, thinking, provider.min_timeout_s)
     default = PROVIDERS["gemini"]
     api_key = (llm_credentials.setting("LLM_API_KEY") or llm_credentials.setting("OPENAI_API_KEY")
                or llm_credentials.setting("GEMINI_API_KEY")) if operators else ""
